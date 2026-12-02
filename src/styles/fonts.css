@@ -1,0 +1,13 @@
+@import url("https://fonts.googleapis.com/css2?family=Noto+Kufi+Arabic:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&display=swap");
+
+body {
+  font-family: "Noto Naskh Arabic", serif;
+}
+
+h1,
+h2,
+h3,
+h4,
+button {
+  font-family: "Noto Kufi Arabic", sans-serif;
+}

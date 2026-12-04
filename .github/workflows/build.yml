@@ -34,6 +34,10 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Configure Android Permissions
+        run: |
+          sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" \/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" \/>\n    <application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
+
       - name: Build Debug APK
         working-directory: android
         run: |

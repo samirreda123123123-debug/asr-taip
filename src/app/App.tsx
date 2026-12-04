@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Settings, BookOpen, Instagram, Facebook, Send } from 'lucide-react';
+import { Settings, BookOpen, Instagram, Facebook, Send, MapPin } from 'lucide-react';
 
 // ─── Prayer Time Calculator ───────────────────────────────────────────────────
 function toRad(d: number) { return d * Math.PI / 180; }
@@ -33,34 +33,55 @@ function computeTimes(lat: number, lng: number, date: Date, method: CalcMethod) 
   const tz = -date.getTimezoneOffset() / 60;
   const jd = julianDate(year, month, day);
 
-  function timeForAngle(angle: number, isRise: boolean) {
-    const { dec, EqT } = sunPosition(jd + (12 - lng / 15) / 24);
-    const cosH = (Math.sin(toRad(angle)) - Math.sin(toRad(lat)) * Math.sin(toRad(dec)))
+  function midDay(t: number) {
+    const { EqT } = sunPosition(jd + t);
+    return fixHour(12 - EqT);
+  }
+
+  function timeForAngle(angle: number, t: number, isRise: boolean) {
+    const { dec } = sunPosition(jd + t);
+    const noon = midDay(t);
+    const cosH = (-Math.sin(toRad(angle)) - Math.sin(toRad(lat)) * Math.sin(toRad(dec)))
       / (Math.cos(toRad(lat)) * Math.cos(toRad(dec)));
     if (Math.abs(cosH) > 1) return NaN;
     const H = toDeg(Math.acos(cosH)) / 15;
-    return 12 - EqT - lng / 15 + tz + (isRise ? -H : H);
+    return noon + (isRise ? -H : H);
   }
 
-  function asrTime(shadowFactor: number) {
-    const { dec, EqT } = sunPosition(jd + (15 - lng / 15) / 24);
-    const target = toDeg(Math.atan(1 / (shadowFactor + Math.tan(toRad(Math.abs(lat - dec))))));
-    return timeForAngle(-target, false);
+  function asrTime(shadowFactor: number, t: number) {
+    const { dec } = sunPosition(jd + t);
+    const angle = -toDeg(Math.atan(1 / (shadowFactor + Math.tan(toRad(Math.abs(lat - dec))))));
+    return timeForAngle(angle, t, false);
   }
 
   const fajrAngle = method === 'umm_al_qura' ? 18.5 : method === 'egypt' ? 19.5 : 18;
-  const ishaAngle = method === 'umm_al_qura' ? 90 : method === 'egypt' ? 17.5 : 17; // 90 = 90min after maghrib
+  const ishaAngle = method === 'umm_al_qura' ? 90 : method === 'egypt' ? 17.5 : 17;
 
-  const dhuhr = timeForAngle(0, false);
-  const sunrise = timeForAngle(-0.8333, true);
-  const maghrib = timeForAngle(-0.8333, false);
-  const fajr = timeForAngle(-fajrAngle, true);
-  const asr = asrTime(1);
-  const isha = method === 'umm_al_qura'
-    ? maghrib + 1.5
-    : timeForAngle(-ishaAngle, false);
+  // Iterative refinement for higher accuracy
+  let fajr = timeForAngle(fajrAngle, 5 / 24, true);
+  let sunrise = timeForAngle(0.833, 6 / 24, true);
+  let dhuhr = midDay(12 / 24);
+  let asr = asrTime(1, 13 / 24);
+  let maghrib = timeForAngle(0.833, 18 / 24, false);
+  let isha = method === 'umm_al_qura' ? maghrib + 1.5 : timeForAngle(ishaAngle, 18 / 24, false);
 
-  return { fajr, sunrise, dhuhr, asr, maghrib, isha };
+  fajr = timeForAngle(fajrAngle, fajr / 24, true);
+  sunrise = timeForAngle(0.833, sunrise / 24, true);
+  dhuhr = midDay(dhuhr / 24);
+  asr = asrTime(1, asr / 24);
+  maghrib = timeForAngle(0.833, maghrib / 24, false);
+  isha = method === 'umm_al_qura' ? maghrib + 1.5 : timeForAngle(ishaAngle, isha / 24, false);
+
+  const adjust = (t: number) => fixHour(t + tz - lng / 15);
+
+  return {
+    fajr: adjust(fajr),
+    sunrise: adjust(sunrise),
+    dhuhr: adjust(dhuhr),
+    asr: adjust(asr),
+    maghrib: adjust(maghrib),
+    isha: adjust(isha),
+  };
 }
 
 function decimalToTime(decimal: number): string {
@@ -76,6 +97,13 @@ function decimalToTime(decimal: number): string {
 type Screen = 'home' | 'adhkar' | 'tasbih' | 'settings';
 type CalcMethod = 'mwl' | 'umm_al_qura' | 'egypt';
 
+interface LocationData {
+  lat: number;
+  lng: number;
+  city: string;
+  isFallback?: boolean;
+}
+
 interface PrayerTimes {
   fajr: number; sunrise: number; dhuhr: number; asr: number; maghrib: number; isha: number;
 }
@@ -90,6 +118,19 @@ interface Dhikr {
   countLabel: string;
   source: string;
 }
+
+const presetCities: LocationData[] = [
+  { city: 'القليوبية (القناطر الخيرية)', lat: 30.1931, lng: 31.1372 },
+  { city: 'القاهرة', lat: 30.0444, lng: 31.2357 },
+  { city: 'الجيزة', lat: 30.0131, lng: 31.2089 },
+  { city: 'الإسكندرية', lat: 31.2001, lng: 29.9187 },
+  { city: 'المنصورة', lat: 31.0409, lng: 31.3785 },
+  { city: 'طنطا', lat: 30.7865, lng: 31.0004 },
+  { city: 'أسيوط', lat: 27.1783, lng: 31.1859 },
+  { city: 'أسوان', lat: 24.0889, lng: 32.8998 },
+  { city: 'مكة المكرمة', lat: 21.3891, lng: 39.8579 },
+  { city: 'المدينة المنورة', lat: 24.5247, lng: 39.5692 },
+];
 
 // ─── Adhkar data ──────────────────────────────────────────────────────────────
 const muslim591Source = `١٣٥ - (٥٩١) حَدَّثَنَا دَاوُدُ بْنُ رُشَيْدٍ ، حَدَّثَنَا الْوَلِيدُ ، عَنِ الْأَوْزَاعِيِّ ، عَنْ أَبِي عَمَّارٍ - اسْمُهُ شَدَّادُ بْنُ عَبْدِ اللهِ -، عَنْ أَبِي أَسْمَاءَ ، عَنْ ثَوْبَانَ قَالَ: « كَانَ رَسُولُ اللهِ ﷺ إِذَا انْصَرَفَ مِنْ صَلَاتِهِ اسْتَغْفَرَ ثَلَاثًا، وَقَالَ: اللَّهُمَّ أَنْتَ السَّلَامُ، وَمِنْكَ السَّلَامُ، تَبَارَكْتَ ذَا الْجَلَالِ وَالْإِكْرَامِ. قَالَ الْوَلِيدُ: فَقُلْتُ لِلْأَوْزَاعِيِّ: كَيْفَ الْاِسْتِغْفَارُ؟ قَالَ: تَقُولُ: أَسْتَغْفِرُ اللهَ، أَسْتَغْفِرُ اللهَ ».
@@ -261,9 +302,9 @@ const prayerNames: { key: keyof PrayerTimes; ar: string; emoji: string }[] = [
 ];
 
 const methodNames: Record<CalcMethod, string> = {
-  mwl: 'رابطة العالم الإسلامي',
+  egypt: 'الهيئة المصرية العامة للمساحة',
   umm_al_qura: 'أم القرى',
-  egypt: 'مصر',
+  mwl: 'رابطة العالم الإسلامي',
 };
 
 const socialAccounts = [
@@ -335,7 +376,9 @@ function AppHeader({ onSettings }: { onSettings: () => void }) {
         <Settings size={20} />
       </button>
       <div className="flex items-center gap-2">
-        <div className="w-9 h-9 bg-gradient-to-br from-violet-600 to-fuchsia-500 rounded-full flex items-center justify-center text-lg shadow-lg shadow-violet-200">✨</div>
+        <div className="w-9 h-9 bg-gradient-to-br from-violet-600 to-fuchsia-500 rounded-full flex items-center justify-center text-white shadow-lg shadow-violet-200">
+          <BookOpen size={18} />
+        </div>
         <h1 className="text-2xl bg-gradient-to-l from-violet-800 via-fuchsia-700 to-violet-700 bg-clip-text text-transparent">أثر طيب</h1>
       </div>
       <div className="w-11 h-11" />
@@ -403,13 +446,37 @@ function Countdown({ targetDecimal }: { targetDecimal: number }) {
   );
 }
 
+// ─── Hijri Date Helper ────────────────────────────────────────────────────────
+function getHijriDateString(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(date);
+  } catch {
+    return date.toLocaleDateString('ar-SA-u-ca-islamic', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+  }
+}
+
 // ─── Home Screen ──────────────────────────────────────────────────────────────
-function HomeScreen({ onSettings }: { onSettings: () => void }) {
+function HomeScreen({
+  onSettings,
+  location,
+  method,
+}: {
+  onSettings: () => void;
+  location: LocationData;
+  method: CalcMethod;
+}) {
   const [times, setTimes] = useState<PrayerTimes | null>(null);
-  const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [method] = useState<CalcMethod>(() => (localStorage.getItem('calcMethod') as CalcMethod) || 'mwl');
   const [now, setNow] = useState(new Date());
-  const [locationError, setLocationError] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 60000);
@@ -417,28 +484,6 @@ function HomeScreen({ onSettings }: { onSettings: () => void }) {
   }, []);
 
   useEffect(() => {
-    const savedLat = localStorage.getItem('lat');
-    const savedLng = localStorage.getItem('lng');
-    if (savedLat && savedLng) {
-      setLocation({ lat: parseFloat(savedLat), lng: parseFloat(savedLng) });
-    } else {
-      navigator.geolocation?.getCurrentPosition(
-        pos => {
-          const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          setLocation(loc);
-          localStorage.setItem('lat', String(loc.lat));
-          localStorage.setItem('lng', String(loc.lng));
-        },
-        () => {
-          setLocation({ lat: 21.3891, lng: 39.8579 }); // Mecca fallback
-          setLocationError(true);
-        }
-      );
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!location) return;
     const t = computeTimes(location.lat, location.lng, now, method);
     setTimes(t);
   }, [location, method, now]);
@@ -455,8 +500,8 @@ function HomeScreen({ onSettings }: { onSettings: () => void }) {
   }, [times, now]);
 
   const next = getNextPrayer();
-  const nowStr = now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString('ar-SA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  const nowStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+  const hijriDateStr = getHijriDateString(now);
 
   return (
     <div className="flex flex-col min-h-screen pb-28" dir="rtl">
@@ -465,8 +510,14 @@ function HomeScreen({ onSettings }: { onSettings: () => void }) {
       {/* Date & Time */}
       <div className="px-5 pt-4 pb-2 relative z-10 text-center">
         <p className="text-violet-950 text-4xl tabular-nums mb-1" dir="ltr">{nowStr}</p>
-        <p className="text-violet-500 text-sm">{dateStr}</p>
-        {locationError && <p className="text-amber-700 text-xs mt-1">⚠ يتم استخدام موقع مكة المكرمة</p>}
+        <p className="text-violet-600 text-sm font-medium">{hijriDateStr}</p>
+        <button
+          onClick={onSettings}
+          className="inline-flex items-center gap-1 text-xs mt-1.5 px-3 py-1 rounded-full bg-violet-100/80 text-violet-700 hover:bg-violet-200/80 transition-colors"
+        >
+          <MapPin size={12} />
+          <span>{location.city}</span>
+        </button>
       </div>
 
       {/* Next Prayer Card */}
@@ -825,24 +876,47 @@ function TasbihScreen() {
 }
 
 // ─── Settings Screen ──────────────────────────────────────────────────────────
-function SettingsScreen({ onBack }: { onBack: () => void }) {
-  const [method, setMethod] = useState<CalcMethod>(() => (localStorage.getItem('calcMethod') as CalcMethod) || 'mwl');
-  const [city, setCity] = useState(() => localStorage.getItem('cityName') || 'الموقع الحالي');
-
-  const save = (m: CalcMethod) => {
-    setMethod(m);
-    localStorage.setItem('calcMethod', m);
-  };
+function SettingsScreen({
+  onBack,
+  location,
+  onUpdateLocation,
+  method,
+  onUpdateMethod,
+}: {
+  onBack: () => void;
+  location: LocationData;
+  onUpdateLocation: (loc: LocationData) => void;
+  method: CalcMethod;
+  onUpdateMethod: (m: CalcMethod) => void;
+}) {
+  const [statusMsg, setStatusMsg] = useState('');
+  const [loadingLoc, setLoadingLoc] = useState(false);
 
   const relocate = () => {
-    localStorage.removeItem('lat');
-    localStorage.removeItem('lng');
-    localStorage.removeItem('cityName');
-    navigator.geolocation?.getCurrentPosition(pos => {
-      localStorage.setItem('lat', String(pos.coords.latitude));
-      localStorage.setItem('lng', String(pos.coords.longitude));
-      setCity('تم تحديث الموقع');
-    }, () => setCity('تعذر تحديد الموقع'));
+    if (!navigator.geolocation) {
+      setStatusMsg('الجهاز لا يدعم التحديد التلقائي، اختر المدينة من القائمة');
+      return;
+    }
+    setLoadingLoc(true);
+    setStatusMsg('جاري تحديد موقعك...');
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        const newLoc: LocationData = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          city: `موقعك الحالي (${pos.coords.latitude.toFixed(2)}, ${pos.coords.longitude.toFixed(2)})`,
+          isFallback: false,
+        };
+        onUpdateLocation(newLoc);
+        setLoadingLoc(false);
+        setStatusMsg('✓ تم تحديث الموقع بنجاح');
+      },
+      () => {
+        setLoadingLoc(false);
+        setStatusMsg('تعذر الوصول للـ GPS — تأكد من تفعيل الموقع أو اختر مدينتك أدناه');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
   };
 
   return (
@@ -859,10 +933,35 @@ function SettingsScreen({ onBack }: { onBack: () => void }) {
         {/* Location */}
         <div className="bg-white/80 backdrop-blur-xl border border-violet-200/70 rounded-2xl p-5 shadow-sm">
           <h3 className="text-violet-950 mb-1">الموقع</h3>
-          <p className="text-violet-500 text-sm mb-3">{city}</p>
-          <button onClick={relocate} className="w-full py-3 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-xl hover:opacity-90 transition-all text-sm">
-            📍 تحديث الموقع تلقائياً
+          <p className="text-violet-600 text-sm mb-3">{location.city}</p>
+          <button
+            onClick={relocate}
+            disabled={loadingLoc}
+            className="w-full py-3 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-xl hover:opacity-90 transition-all text-sm disabled:opacity-60"
+          >
+            {loadingLoc ? '⏳ جاري التحديد...' : '📍 تحديث الموقع تلقائياً (GPS)'}
           </button>
+          {statusMsg && <p className="text-xs text-fuchsia-700 mt-2 text-center">{statusMsg}</p>}
+
+          <div className="mt-4 pt-3 border-t border-violet-100">
+            <label className="block text-xs text-violet-500 mb-2">أو اختر المدينة يدوياً لضبط المواقيت فوراً:</label>
+            <select
+              value={presetCities.find(c => c.city === location.city)?.city || ''}
+              onChange={e => {
+                const selected = presetCities.find(c => c.city === e.target.value);
+                if (selected) {
+                  onUpdateLocation({ ...selected, isFallback: false });
+                  setStatusMsg(`✓ تم ضبط الموقع على ${selected.city}`);
+                }
+              }}
+              className="w-full px-3 py-2.5 rounded-xl border border-violet-200 bg-white text-violet-900 text-sm focus:outline-none focus:border-violet-500"
+            >
+              <option value="" disabled>-- اختر المدينة --</option>
+              {presetCities.map(c => (
+                <option key={c.city} value={c.city}>{c.city}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Calculation method */}
@@ -872,7 +971,7 @@ function SettingsScreen({ onBack }: { onBack: () => void }) {
             {(Object.keys(methodNames) as CalcMethod[]).map(m => (
               <button
                 key={m}
-                onClick={() => save(m)}
+                onClick={() => onUpdateMethod(m)}
                 className={`w-full text-right px-4 py-3 rounded-xl border transition-all duration-200 ${
                   method === m
                     ? 'bg-violet-100 border-violet-300 text-violet-800'
@@ -927,16 +1026,81 @@ function SettingsScreen({ onBack }: { onBack: () => void }) {
 // ─── Root App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [screen, setScreen] = useState<Screen>('home');
+  const [method, setMethod] = useState<CalcMethod>(
+    () => (localStorage.getItem('calcMethod') as CalcMethod) || 'egypt'
+  );
+  const [location, setLocation] = useState<LocationData>(() => {
+    const savedLat = localStorage.getItem('lat');
+    const savedLng = localStorage.getItem('lng');
+    const savedCity = localStorage.getItem('cityName');
+    if (savedLat && savedLng) {
+      return {
+        lat: parseFloat(savedLat),
+        lng: parseFloat(savedLng),
+        city: savedCity || 'الموقع المحفوظ',
+      };
+    }
+    return { lat: 30.1931, lng: 31.1372, city: 'القليوبية (القناطر الخيرية)', isFallback: true };
+  });
+
+  useEffect(() => {
+    const savedLat = localStorage.getItem('lat');
+    if (!savedLat && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const loc: LocationData = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            city: 'موقعك الحالي (GPS)',
+          };
+          setLocation(loc);
+          localStorage.setItem('lat', String(loc.lat));
+          localStorage.setItem('lng', String(loc.lng));
+          localStorage.setItem('cityName', loc.city);
+        },
+        () => {
+          // Keep default Egypt location silently
+        },
+        { timeout: 6000 }
+      );
+    }
+  }, []);
+
+  const handleUpdateLocation = (loc: LocationData) => {
+    setLocation(loc);
+    localStorage.setItem('lat', String(loc.lat));
+    localStorage.setItem('lng', String(loc.lng));
+    localStorage.setItem('cityName', loc.city);
+  };
+
+  const handleUpdateMethod = (m: CalcMethod) => {
+    setMethod(m);
+    localStorage.setItem('calcMethod', m);
+  };
 
   return (
     <div className="min-h-screen bg-white relative overflow-hidden text-foreground" dir="rtl">
       <MosqueBackground />
 
       <div className="relative z-10 max-w-md mx-auto">
-        {screen === 'home' && <HomeScreen onSettings={() => setScreen('settings')} />}
+        {screen === 'home' && (
+          <HomeScreen
+            onSettings={() => setScreen('settings')}
+            location={location}
+            method={method}
+          />
+        )}
         {screen === 'adhkar' && <AdhkarScreen />}
         {screen === 'tasbih' && <TasbihScreen />}
-        {screen === 'settings' && <SettingsScreen onBack={() => setScreen('home')} />}
+        {screen === 'settings' && (
+          <SettingsScreen
+            onBack={() => setScreen('home')}
+            location={location}
+            onUpdateLocation={handleUpdateLocation}
+            method={method}
+            onUpdateMethod={handleUpdateMethod}
+          />
+        )}
       </div>
 
       {screen !== 'settings' && <BottomNav screen={screen} setScreen={setScreen} />}
